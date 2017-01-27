@@ -34,8 +34,8 @@ import scala.concurrent.Future
 import scala.util.{Failure, Success, Try}
 
 /**
- * GROEnglandAndWalesConnector
- */
+  * GROEnglandAndWalesConnector
+  */
 
 object GROEnglandAndWalesConnector extends BirthConnector {
   override val http = HttpClientFactory.apply()
@@ -50,136 +50,94 @@ object GROEnglandAndWalesConnector extends BirthConnector {
 
 trait BirthConnector extends ServicesConfig {
 
-  private val CLASS_NAME : String = this.getClass.getCanonicalName
+  private val CLASS_NAME: String = this.getClass.getCanonicalName
 
   protected val version: String
-  protected val endpoint : String
-
-  protected val username : String
-
+  protected val endpoint: String
+  protected val username: String
   protected val http: HttpClient
+  protected val encoder: Encoder
+  protected val delayTime: Int
+  protected val delayAttempts: Int
 
-  protected val encoder : Encoder
-
-  val authenticator : Authenticator
-
-  protected val delayTime : Int
-  protected val delayAttempts : Int
+  val authenticator: Authenticator
 
   protected val extractJson: PartialFunction[Response, BirthResponse] = {
-    case response: Response =>
-      ResponseParser.parse(response)
+    case response: Response => ResponseParser.parse(response)
   }
 
-  private def GROHeaderCarrier(token: String) = {
+  private def groHeaderCarrier(token: String) = {
     Map(
       "Authorization" -> s"Bearer $token",
-      "X-Auth-Downstream-Username" -> username
-    )
+      "X-Auth-Downstream-Username" -> username)
   }
 
-  private[BirthConnector] def getChildByReference(reference : String,
-                                                  token: AccessToken,
-                                                  attempts : Attempts)(implicit metrics : BRMMetrics) : (BirthResponse, Attempts) = {
-    val headers = GROHeaderCarrier(token)
-    metrics.requestCount("request") // increase counter for attempt to gro reference
-
-    debug(CLASS_NAME, "getChildByReference", s"$endpoint/$reference headers: $headers")
-    info(CLASS_NAME, "getChildByReference", s"requesting child's details $endpoint, attempt $attempts")
-
-    val startTime = metrics.startTimer()
-    val response = http.get(s"$endpoint/$reference", Headers.apply(headers))
-    metrics.endTimer(startTime, "reference-match-timer")
-
-    ResponseHandler.handle(response, attempts)(extractJson, metrics)
+  private def buildEndpoint[A](d: A) = d match {
+    case a: String => s"$endpoint/$a"
+    case b: Map[String, String] => endpoint + "?" + encoder.encode(b)
   }
 
-  private[BirthConnector] def getChildByDetails(details: Map[String, String],
-                                                token : AccessToken,
-                                                attempts: Attempts)(implicit metrics : BRMMetrics) : (BirthResponse, Attempts) = {
-    val headers = GROHeaderCarrier(token)
-    metrics.requestCount("details-request") // increase counter for attempt to gro details
+  private[BirthConnector] def callEndpoint[A](data: A, token: AccessToken, attempts: Attempts, countKey: String, timerKey: String, method: String)
+                                             (implicit metrics: BRMMetrics): (BirthResponse, Attempts) = {
+    val headers = groHeaderCarrier(token)
+    metrics.requestCount(countKey) // increment request counter
+    val url = buildEndpoint(data)
 
-    debug(CLASS_NAME, "getChildByDetails", s"$endpoint/ headers: $headers")
-    info(CLASS_NAME, "getChildByDetails", s"requesting child's details $endpoint, attempt $attempts")
+    debug(CLASS_NAME, "callEndpoint", s"$method: $url headers: $headers")
+    info(CLASS_NAME, "callEndpoint", s"$method: $endpoint, attempt $attempts")
 
     val startTime = metrics.startTimer()
-    val query = encoder.encode(details)
-    val url = s"$endpoint?$query"
-
-    debug(CLASS_NAME, "getChildByDetails", s"query: $url")
-
     val response = http.get(url, Headers.apply(headers))
-    metrics.endTimer(startTime, "details-match-timer")
+    metrics.endTimer(startTime, timerKey)
+
     ResponseHandler.handle(response, attempts)(extractJson, metrics)
-  }
-
-  private def request(reference: String, token: AccessToken)(implicit metrics : BRMMetrics) : BirthResponse = {
-    @tailrec
-    def referenceHelper(attempts: Attempts) : BirthResponse = {
-      Try(getChildByReference(reference, token, attempts)) match {
-        case Success((response, _)) => response
-        case Failure(exception) =>
-          exception match {
-            case e : SocketTimeoutException =>
-              if (attempts < delayAttempts) {
-                ErrorHandler.wait(delayTime)
-                referenceHelper(attempts + 1)
-              } else { ErrorHandler.error(exception.getMessage) }
-            case e : Exception =>
-              ErrorHandler.error(exception.getMessage)
-          }
-      }
-    }
-
-    referenceHelper(1)
   }
 
   /**
     * if the failure is caused due to a SocketTimeoutException then retry
-     */
-  private def request(details: Map[String, String], token: AccessToken)(implicit metrics : BRMMetrics) : BirthResponse = {
-    @tailrec
-    def detailsHelper(attempts: Attempts) : BirthResponse = {
-      Try(getChildByDetails(details, token, attempts)) match {
-        case Success((response, _)) => response
-        case Failure(exception) =>
-          exception match {
-            case e : SocketTimeoutException =>
-              if (attempts < delayAttempts) {
-                ErrorHandler.wait(delayTime)
-                detailsHelper(attempts + 1)
-              } else { ErrorHandler.error(exception.getMessage) }
-            case e : Exception =>
+    */
+  @tailrec
+  private def requestHelper[A](attempts: Attempts, reference: A, token: AccessToken, countKey: String, timerKey: String, method: String)
+                              (implicit metrics: BRMMetrics): BirthResponse = {
+    Try(callEndpoint(reference, token, attempts, countKey, timerKey, method)) match {
+      case Success((response, _)) => response
+      case Failure(exception) =>
+        exception match {
+          case e: SocketTimeoutException =>
+            if (attempts < delayAttempts) {
+              ErrorHandler.wait(delayTime)
+              requestHelper(attempts + 1, reference, token, countKey, timerKey, method)
+            } else {
               ErrorHandler.error(exception.getMessage)
-          }
-      }
+            }
+          case e: Exception =>
+            ErrorHandler.error(exception.getMessage)
+        }
     }
-
-    detailsHelper(1)
   }
 
-  def get(reference: String)
-                  (implicit hc: HeaderCarrier, metrics: BRMMetrics): Future[BirthResponse] =
-  {
-    val json = authenticator.token match {
+  private def getToken(handler: AccessToken => BirthResponse)(implicit hc: HeaderCarrier, metrics: BRMMetrics) = {
+    authenticator.token() match {
       case BirthAccessTokenResponse(token) =>
-        request(reference, token)
-      case error @BirthErrorResponse(e) =>
+        handler(token)
+      case error@BirthErrorResponse(e) =>
         error
+    }
+  }
+
+  def get(reference: String)(implicit hc: HeaderCarrier, metrics: BRMMetrics): Future[BirthResponse] = {
+    val json = getToken {
+      token =>
+        requestHelper(1: Attempts, reference, token, "request", "reference-match-timer", "getChildByReference")
     }
     Future.successful(json)
   }
 
-  def get(forenames: String, lastname: String, dateofbirth: String)
-                (implicit hc: HeaderCarrier, metrics : BRMMetrics) : Future[BirthResponse] =
-  {
-    val json = authenticator.token match {
-      case BirthAccessTokenResponse(token) =>
-        val details = Map("forenames" -> forenames, "lastname" -> lastname, "dateofbirth" -> dateofbirth)
-        request(details, token)
-      case error @BirthErrorResponse(e) =>
-        error
+  def get(forenames: String, lastName: String, dateOfBirth: String)(implicit hc: HeaderCarrier, metrics: BRMMetrics): Future[BirthResponse] = {
+    val json = getToken {
+      token =>
+        val details = Map("forenames" -> forenames, "lastname" -> lastName, "dateofbirth" -> dateOfBirth)
+        requestHelper(1: Attempts, details, token, "details-request", "details-match-timer", "getChildByDetails")
     }
     Future.successful(json)
   }
