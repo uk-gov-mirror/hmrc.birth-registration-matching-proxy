@@ -18,14 +18,16 @@ package uk.gov.hmrc.brm.config
 
 import com.typesafe.config.Config
 import net.ceedubs.ficus.Ficus._
-import play.api.{Application, Configuration, Play}
+import play.api.{Application, Configuration, Mode, Play}
 import uk.gov.hmrc.brm.connectors.ConnectorTypes.{DelayAttempts, DelayTime}
+import uk.gov.hmrc.brm.connectors.{Authenticator, BirthAccessTokenResponse, BirthErrorResponse, GROEnglandAndWalesConnector}
+import uk.gov.hmrc.brm.metrics.GROReferenceMetrics
+import uk.gov.hmrc.brm.utils.BrmLogger
 import uk.gov.hmrc.play.audit.filters.AuditFilter
-import uk.gov.hmrc.play.filters.MicroserviceFilterSupport
 import uk.gov.hmrc.play.config.{AppName, ControllerConfig, RunMode, ServicesConfig}
+import uk.gov.hmrc.play.filters.MicroserviceFilterSupport
 import uk.gov.hmrc.play.http.logging.filters.LoggingFilter
 import uk.gov.hmrc.play.microservice.bootstrap.{DefaultMicroserviceGlobal, MicroserviceFilters}
-import net.ceedubs.ficus.Ficus._
 
 
 object ControllerConfiguration extends ControllerConfig {
@@ -78,4 +80,23 @@ object MicroserviceGlobal extends DefaultMicroserviceGlobal with RunMode with Mi
   override val microserviceAuditFilter = MicroserviceAuditFilter
 
   override val authFilter = None
+
+  private def isProd = true
+
+  override def beforeStart(app: Application): Unit = {
+
+    super.beforeStart(app)
+
+    BrmLogger.info("Application", "onStart", "starting application in onStart override")
+
+    if (isProd) {
+      Authenticator.apply().token()(GROReferenceMetrics) match {
+        case BirthAccessTokenResponse(_) =>
+          BrmLogger.info("Application", "onStart", "Successfully authenticated with GRO")
+        case BirthErrorResponse(e) =>
+          BrmLogger.error("Application", "onStart", s"Unable to authenticated with GRO: ${e.getMessage}")
+      }
+    }
+
+  }
 }
