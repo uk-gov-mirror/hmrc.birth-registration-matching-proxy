@@ -18,11 +18,15 @@ package uk.gov.hmrc.brm.tls
 
 import java.nio.charset.StandardCharsets
 
+import com.typesafe.sslconfig.ssl.DefaultHostnameVerifier
+import com.typesafe.sslconfig.util.NoopLogger
 import uk.co.bigbeeconsultants.http.Config
 import uk.gov.hmrc.brm.config.GROConnectorConfiguration
 import uk.gov.hmrc.brm.utils.BrmLogger._
 
 trait TLSFactory {
+
+  // TODO refer to com.typesafe.sslconfig.ssl for typesafe implementation of TrustManager
 
   import java.io.ByteArrayInputStream
   import java.security.cert.X509Certificate
@@ -46,6 +50,51 @@ trait TLSFactory {
     def checkServerTrusted(certs: Array[X509Certificate], authType: String) {}
   }
 
+  /**
+    * TrustManager
+    * javax.net.ssl.trustStore
+    * Determines whether the remote authentication credentials (and thus the connection)
+    * should be trusted
+    * Contains the CA certificates you're willing to trust when a remote party presents it's certificate
+    * Better to use distinct stores, although, they can be one and the same store (JKS)
+    */
+
+  object TrustManager {
+    def init(decodedTruststore : Array[Byte], password : String) : TrustManagerFactory = {
+      // create instance of Keystore and load in CA certificates
+      val ts = KeyStore.getInstance("jks")
+      ts.load(new ByteArrayInputStream(decodedTruststore), password.toCharArray)
+
+      // instantiate TrustManager
+      val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm)
+      tmf.init(ts)
+      tmf
+    }
+  }
+
+  /**
+    * KeyManager
+    * javax.net.ssl.keyStore
+    * Determines the authentication credentials to send to the remote host
+    * Contains your private key(s) and signed certificates
+    * Better to use distinct stores, although, they can be one and the same store (JKS)
+    */
+
+  object KeyManager {
+
+    def init(decodedKeystore: Array[Byte], password : String) : KeyManagerFactory = {
+      // create instance of Keystore and load in Public certificates and private key
+      val ks = KeyStore.getInstance("jks")
+      ks.load(new ByteArrayInputStream(decodedKeystore), password.toCharArray)
+
+      // instantiate KeyManager
+      val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm)
+      kmf.init(ks, password.toCharArray)
+      kmf
+    }
+
+  }
+
   class SimpleHostnameVerifier(allowMismatch: Boolean) extends HostnameVerifier {
     // During handshaking, if the URL's hostname and the server's identification hostname mismatch,
     // the verification mechanism can call back here to determine whether this connection should be allowed.
@@ -56,25 +105,37 @@ trait TLSFactory {
     Some(new SimpleHostnameVerifier(allowHostNameMismatch))
   }
 
+  private def defaultHostnameVerifier = {
+    Some(new DefaultHostnameVerifier(NoopLogger.factory()))
+  }
+
   private def getSocketFactory : Option[SSLSocketFactory] = {
     info(CLASS_NAME, "getSocketFactory", "created SSLSocketFactory")
 
     val decodedKeystore = Base64.getDecoder.decode(keystoreBase64.getBytes(StandardCharsets.US_ASCII))
     val decodedKeystoreKey = Base64.getDecoder.decode(keystoreKeyBase64.getBytes(StandardCharsets.US_ASCII))
-    val keyString = new String(decodedKeystoreKey, StandardCharsets.US_ASCII)
+    val ksPassword : String = new String(decodedKeystoreKey, StandardCharsets.US_ASCII)
+
+    //TODO val decodedTruststore = Base64.getDecoder.decode("")
+    //TODO val tsPassword = ""
 
     debug(CLASS_NAME, "getSocketFactory", s"keystore: $keystoreBase64 key: $keystoreKeyBase64")
 
     try {
-      val ks = KeyStore.getInstance("jks")
-      ks.load(new ByteArrayInputStream(decodedKeystore), keyString.toCharArray)
+      // init keystore
+      val kmf : KeyManagerFactory = KeyManager.init(decodedKeystore, ksPassword)
+      // trust managers
+// TODO val tmf : TrustManagerFactory = TrustManager.init(decodedTruststore, tsPassword)
 
-      val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm)
-      kmf.init(ks, keyString.toCharArray)
-
+      // Create an SSLContext
       val tls = SSLContext.getInstance(tlsMode)
+      // Instantiate SSLContext with KeyManager(s), TrustManager(s), SecureRandom
       tls.init(kmf.getKeyManagers, Array(DumbTrustManager), new SecureRandom())
+
+//TODO       tls.init(kmf.getKeyManagers, tmf.getTrustManagers, new SecureRandom())
       info(CLASS_NAME, "getSocketFactory", "TLS Connection Established")
+
+      // Return SocketFactory
       Some(tls.getSocketFactory)
     } catch {
       case e : Exception =>
@@ -84,7 +145,7 @@ trait TLSFactory {
 
   }
 
-  def getConfig = {
+  def getConfig : Config = {
     val sslSocketFactory = if(GROConnectorConfiguration.tlsEnabled) {
       info(CLASS_NAME, "getConfig", "TLS Enabled")
       getSocketFactory
@@ -97,17 +158,17 @@ trait TLSFactory {
       connectTimeout = connectionTimeout,
       readTimeout = readTimeout,
       sslSocketFactory = sslSocketFactory,
-      hostnameVerifier = hostnameVerifier
+      hostnameVerifier = hostnameVerifier // TODO defaultHostnameVerifier
     )
   }
 
 }
 
 object TLSFactory extends TLSFactory {
-  override val connectionTimeout = GROConnectorConfiguration.connectionTimeout
-  override val readTimeout = GROConnectorConfiguration.readTimeout
-  override val allowHostNameMismatch = GROConnectorConfiguration.allowHostNameMismatch
-  override val tlsMode = GROConnectorConfiguration.tlsVersion
-  override val keystoreBase64 = GROConnectorConfiguration.tlsPrivateKeystore
-  override val keystoreKeyBase64 = GROConnectorConfiguration.tlsPrivateKeystoreKey
+  override val connectionTimeout : Int = GROConnectorConfiguration.connectionTimeout
+  override val readTimeout : Int = GROConnectorConfiguration.readTimeout
+  override val allowHostNameMismatch : Boolean = GROConnectorConfiguration.allowHostNameMismatch
+  override val tlsMode : String = GROConnectorConfiguration.tlsVersion
+  override val keystoreBase64 : String = GROConnectorConfiguration.tlsPrivateKeystore
+  override val keystoreKeyBase64 : String = GROConnectorConfiguration.tlsPrivateKeystoreKey
 }
