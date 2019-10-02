@@ -73,7 +73,7 @@ trait MatchingController extends BaseController {
   def badGatewayException(method: String) : PartialFunction[BirthResponse, Future[Result]] = {
     case BirthErrorResponse(Upstream5xxResponse(message, BAD_GATEWAY, _)) =>
       error(CLASS_NAME, "handleException", s"[$method] BadGateway: $message")
-      respond(BadGateway(ErrorResponses.BAD_REQUEST))
+      respond(BadGateway(ErrorResponses.BAD_GATEWAY))
   }
 
   def gatewayTimeoutException(method: String) : PartialFunction[BirthResponse, Future[Result]] = {

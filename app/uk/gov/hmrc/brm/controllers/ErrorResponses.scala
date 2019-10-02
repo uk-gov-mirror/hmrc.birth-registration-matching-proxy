@@ -33,6 +33,7 @@ object ErrorResponses {
 
   val CONNECTION_DOWN = error("GRO_CONNECTION_DOWN", "Connection to GRO is down")
   val BAD_REQUEST = error("BAD_REQUEST", "Invalid payload provided")
+  val BAD_GATEWAY = error("BAD_GATEWAY", "GRO returned bad gateway")
   val TEAPOT = error("TEAPOT", "Invalid argument sent to GRO")
   val NOT_FOUND = error("NOT_FOUND", "Resource not found")
   val GATEWAY_TIMEOUT = error("GATEWAY_TIMEOUT", "Connection to GRO timed out")
