@@ -16,7 +16,7 @@
 
 package uk.gov.hmrc.brm.connectors
 
-import org.mockito.Mockito._
+import org.mockito.Mockito.*
 import org.mockito.ArgumentMatchers.{any, anyInt, anyString, refEq}
 import play.api.http.Status
 import play.api.libs.json.{JsValue, Json}

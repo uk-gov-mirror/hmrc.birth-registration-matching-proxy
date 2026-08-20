@@ -17,7 +17,7 @@
 package uk.gov.hmrc.brm.utils
 
 import org.mockito.ArgumentCaptor
-import org.mockito.Mockito._
+import org.mockito.Mockito.*
 import org.slf4j.Logger
 import uk.gov.hmrc.brm.TestFixture
 
